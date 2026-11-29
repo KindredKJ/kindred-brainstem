@@ -1,5 +1,7 @@
 """Real native BRAINSTEM DCML cognition, no generated-text provider required."""
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -143,3 +145,57 @@ def test_native_bad_input_rejected_without_new_experience(runtime):
     with pytest.raises(ValueError):
         runtime.native_cycle(session["id"], "task", {"large": "x" * 8500})
     assert runtime.store.query("SELECT id FROM experiences") == []
+
+
+def test_native_cycle_explanation_works_without_evaluation(runtime):
+    session = runtime.create_native_session()
+    cycle = runtime.native_cycle(session["id"], "Explain bounded research")
+    explanation = runtime.model.dcml.explain(cycle["cycle_id"])
+    assert explanation["cycle_id"] == cycle["cycle_id"]
+    assert explanation["prediction"]
+    assert explanation["evaluation"] == []
+
+
+def test_concurrent_native_cycles_preserve_both_revisions(runtime, monkeypatch):
+    first = runtime.create_native_session()
+    second = runtime.create_native_session()
+    initial_revision = runtime.model.inspect_state().revision
+    original_inspect = runtime.model.inspect_state
+    barrier = threading.Barrier(2)
+    counter_lock = threading.Lock()
+    calls = 0
+
+    def simultaneous_read():
+        nonlocal calls
+        state = original_inspect()
+        with counter_lock:
+            calls += 1
+            both_initial = calls <= 2
+        if both_initial:
+            barrier.wait(timeout=8)
+        return state
+
+    monkeypatch.setattr(runtime.model, "inspect_state", simultaneous_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        future_a = pool.submit(runtime.native_cycle, first["id"], "Plan alpha")
+        future_b = pool.submit(runtime.native_cycle, second["id"], "Plan beta")
+        a, b = future_a.result(timeout=15), future_b.result(timeout=15)
+
+    assert len({a["state_revision"], b["state_revision"]}) == 2
+    assert sorted((a["state_revision"], b["state_revision"])) == [
+        initial_revision + 1, initial_revision + 2
+    ]
+    state = original_inspect()
+    assert state.revision == initial_revision + 2
+    assert {a["evidence_id"], b["evidence_id"]}
+    assert all(
+        entry in state.episodic_memory
+        for entry in [
+            runtime.store.query(
+                "SELECT id FROM experiences WHERE session_id=?", (first["id"],)
+            )[0]["id"],
+            runtime.store.query(
+                "SELECT id FROM experiences WHERE session_id=?", (second["id"],)
+            )[0]["id"],
+        ]
+    )

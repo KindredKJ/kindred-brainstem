@@ -553,14 +553,29 @@ class BrainstemModel:
             },
             status="OBSERVED_LOCAL",
         )
-        state = self.inspect_state()
-        state.current_context = context or {}
-        state.working_memory = [text]
-        state.episodic_memory.append(experience_id)
-        state.capability_history.append("native_dcml_policy")
-        state.uncertainty = 1.0 - strategy.confidence
-        state.revision += 1
-        self._save_state(state)
+        # A native cycle is a single committed revision. Re-read and retry
+        # only the state mutation if a concurrent caller advanced the revision.
+        # Perception/prediction/evidence are persisted once, outside the retry.
+        for _ in range(32):
+            state = self.inspect_state()
+            expected_revision = state.revision
+            state.current_context = context or {}
+            state.working_memory = [text]
+            state.episodic_memory.append(experience_id)
+            state.capability_history.append("native_dcml_policy")
+            state.uncertainty = 1.0 - strategy.confidence
+            state.revision = expected_revision + 1
+            if self.store.compare_and_set_cognitive_state(
+                self.state_id,
+                expected_revision,
+                state.schema_version,
+                state.revision,
+                state.model_dump_json(),
+            ):
+                self.store.event("cognitive_state.revised", {"revision": state.revision})
+                break
+        else:
+            raise RuntimeError("Concurrent cognitive-state update could not be committed")
         self.store.event(
             "dcml.native_cycle",
             {

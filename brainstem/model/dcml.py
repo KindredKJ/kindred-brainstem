@@ -791,8 +791,15 @@ class DCMLLearning:
         prediction = self.store.query(
             "SELECT * FROM predictions WHERE id=?", (content["prediction_id"],)
         )
-        evaluation = self.store.query(
-            "SELECT * FROM evaluations WHERE id=?", (content["evaluation_id"],)
+        # Native structured cycles have predictions but no evaluation until
+        # an external outcome is observed; their evidence has no evaluation_id.
+        evaluation_id = content.get("evaluation_id")
+        evaluation = (
+            self.store.query(
+                "SELECT * FROM evaluations WHERE id=?", (evaluation_id,)
+            )
+            if evaluation_id
+            else []
         )
         return {
             "cycle_id": cycle_id,
