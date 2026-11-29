@@ -170,6 +170,28 @@ class StateStore:
         with self.connect() as db:
             db.execute(sql, parameters)
 
+    def compare_and_set_cognitive_state(
+        self,
+        model_id: str,
+        expected_revision: int,
+        schema_version: int,
+        revision: int,
+        payload: str,
+    ) -> bool:
+        """Atomically reject lost cognitive-state updates across threads/processes."""
+        from brainstem.benchmarks.seal import reject_canonical_write
+
+        sql = (
+            "UPDATE cognitive_states SET schema_version=?, revision=?, "
+            "payload=?, updated_at=? WHERE id=? AND revision=?"
+        )
+        reject_canonical_write(sql)
+        with self.connect() as db:
+            return db.execute(
+                sql,
+                (schema_version, revision, payload, now(), model_id, expected_revision),
+            ).rowcount == 1
+
     def query(self, sql: str, parameters: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         with self.connect() as db:
             return [dict(row) for row in db.execute(sql, parameters).fetchall()]
